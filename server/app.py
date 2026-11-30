@@ -4,18 +4,24 @@ from datetime import datetime
 
 app = Flask(__name__)
 
-CATEGORIES = ["hardware", "software", "rede", "acessos", "outros"]
-PRIORITIES = ["baixa", "media", "alta"]
-STATUSES = ["aberta", "em tratamento", "concluida"]
+CATEGORIES = ["hardware", "software", "network", "accesses", "others"]
+PRIORITIES = ["low", "medium", "high"]
+STATUSES = ["open", "processing", "completed"]
 TRANSITIONS = {
-    "aberta": ["em tratamento"],
-    "em tratamento": ["concluida"],
-    "concluida": ["aberta"]
+    "open": ["processing"],
+    "processing": ["completed"],
+    "completed": ["open"]
 }
+
+ALLOWED_FIELDS = (
+    "title", "description", "category",
+    "priority", "status", "assignee"
+)
+REQUIRED_FIELDS = ("title", "description", "category", "priority")
+TEXT_FIELDS = ("title", "description", "assignee")
 
 incidents = []
 incidents_lock = Lock()
-next_id = 1
 
 
 def find_incident(incident_id):
@@ -24,6 +30,79 @@ def find_incident(incident_id):
             return incident
 
     return None
+
+
+def validate_fields(data, allowed_fields, required_fields=()):
+    for field in data:
+        if field not in allowed_fields:
+            return {}, ({"error": f"Invalid field: {field}"}, 400)
+
+    for field in required_fields:
+        if field not in data:
+            return {}, ({"error": f"Missing {field}"}, 400)
+
+    cleaned = {}
+
+    for field in TEXT_FIELDS:
+        if field in data:
+            value = data[field]
+
+            if not isinstance(value, str) or not value.strip():
+                return {}, ({"error": f"Invalid {field}"}, 400)
+
+            cleaned[field] = value.strip()
+
+    if "category" in data:
+        if data["category"] not in CATEGORIES:
+            return {}, ({"error": "Invalid category"}, 400)
+
+        cleaned["category"] = data["category"]
+
+    if "priority" in data:
+        if data["priority"] not in PRIORITIES:
+            return {}, ({"error": "Invalid priority"}, 400)
+
+        cleaned["priority"] = data["priority"]
+
+    if "status" in data:
+        if data["status"] not in STATUSES:
+            return {}, ({"error": "Invalid status"}, 400)
+
+        cleaned["status"] = data["status"]
+
+    return cleaned, None
+
+
+def apply_incident_update(incident_id, data, require_all=False):
+    required = REQUIRED_FIELDS if require_all else ()
+    cleaned, error = validate_fields(data, ALLOWED_FIELDS, required)
+
+    if error is not None:
+        return error
+
+    with incidents_lock:
+        incident = find_incident(incident_id)
+
+        if incident is None:
+            return {"error": "Incident not found"}, 404
+
+        updated = incident.copy()
+
+        if "status" in cleaned:
+            new_status = cleaned["status"]
+
+            if new_status != incident["status"]:
+                if new_status not in TRANSITIONS[incident["status"]]:
+                    return {"error": "Invalid status transition"}, 409
+
+        updated.update(cleaned)
+
+        if updated["status"] == "completed" and not updated["assignee"]:
+            return {"error": "Incident requires an assignee"}, 409
+
+        incident.update(updated)
+
+        return incident.copy(), 200
 
 
 @app.get("/")
@@ -71,46 +150,43 @@ def get_incident(incident_id):
 
 @app.post("/incidents")
 def create_incident():
-    global next_id
-
     data = request.get_json(silent=True)
 
     if not isinstance(data, dict):
         return {"error": "Invalid JSON body"}, 400
 
-    title = data.get("title")
-    description = data.get("description")
-    category = data.get("category")
-    priority = data.get("priority")
+    allowed_create_fields = REQUIRED_FIELDS + ("assignee",)
+    cleaned, error = validate_fields(data, allowed_create_fields, REQUIRED_FIELDS)
 
-    if not isinstance(title, str) or not title.strip():
-        return {"error": "Invalid title"}, 400
-
-    if not isinstance(description, str) or not description.strip():
-        return {"error": "Invalid description"}, 400
-
-    if category not in CATEGORIES:
-        return {"error": "Invalid category"}, 400
-
-    if priority not in PRIORITIES:
-        return {"error": "Invalid priority"}, 400
+    if error is not None:
+        return error
 
     with incidents_lock:
+        new_id = max((i["id"] for i in incidents), default=0) + 1
+
         incident = {
-            "id": next_id,
-            "title": title.strip(),
-            "description": description.strip(),
-            "category": category,
-            "priority": priority,
-            "status": "aberta",
+            "id": new_id,
+            "title": cleaned["title"],
+            "description": cleaned["description"],
+            "category": cleaned["category"],
+            "priority": cleaned["priority"],
+            "status": "open",
             "created_at": datetime.now().isoformat(),
-            "assignee": None
+            "assignee": cleaned.get("assignee")
         }
 
-        next_id += 1
         incidents.append(incident)
 
         return incident.copy(), 201
+
+@app.put("/incidents/<int:incident_id>")
+def replace_incident(incident_id):
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+        return {"error": "Invalid JSON body"}, 400
+
+    return apply_incident_update(incident_id, data, require_all=True)
 
 @app.patch("/incidents/<int:incident_id>")
 def update_incident(incident_id):
@@ -119,63 +195,7 @@ def update_incident(incident_id):
     if not isinstance(data, dict) or not data:
         return {"error": "Invalid JSON body"}, 400
 
-    allowed_fields = [
-        "title", "description", "category",
-        "priority", "status", "assignee"
-    ]
-
-    for field in data:
-        if field not in allowed_fields:
-            return {"error": "Invalid field"}, 400
-
-    with incidents_lock:
-        incident = find_incident(incident_id)
-
-        if incident is None:
-            return {"error": "Incident not found"}, 404
-
-        updated = incident.copy()
-
-        for field in ["title", "description", "assignee"]:
-            if field in data:
-                value = data[field]
-
-                if not isinstance(value, str) or not value.strip():
-                    return {"error": f"Invalid {field}"}, 400
-
-                updated[field] = value.strip()
-
-        if "category" in data:
-            if data["category"] not in CATEGORIES:
-                return {"error": "Invalid category"}, 400
-
-            updated["category"] = data["category"]
-
-        if "priority" in data:
-            if data["priority"] not in PRIORITIES:
-                return {"error": "Invalid priority"}, 400
-
-            updated["priority"] = data["priority"]
-
-        if "status" in data:
-            new_status = data["status"]
-
-            if new_status not in STATUSES:
-                return {"error": "Invalid status"}, 400
-
-            if new_status != incident["status"]:
-                if new_status not in TRANSITIONS[incident["status"]]:
-                    return {"error": "Invalid status transition"}, 409
-
-            updated["status"] = new_status
-
-        if updated["status"] == "concluida":
-            if not updated["assignee"]:
-                return {"error": "Incident requires an assignee"}, 409
-
-        incident.update(updated)
-
-        return incident.copy(), 200
+    return apply_incident_update(incident_id, data, require_all=False)
 
 @app.delete("/incidents/<int:incident_id>")
 def delete_incident(incident_id):

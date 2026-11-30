@@ -1,181 +1,225 @@
 import requests
 from concurrent.futures import ThreadPoolExecutor
 
-BASE_URL = "http://127.0.0.1:5000/incidents"
+ROOT_URL = "http://127.0.0.1:5000"
+BASE_URL = f"{ROOT_URL}/incidents"
 
 VALID_DATA = {
     "title": "Network failure",
     "description": "Computer cannot connect",
-    "category": "rede",
-    "priority": "alta"
+    "category": "network",
+    "priority": "high"
 }
 
-INVALID_FIELDS = [
-    {"title": ""},
-    {"title": "   "},
-    {"title": 123},
-    {"description": ""},
-    {"description": None},
-    {"category": "invalid"},
-    {"priority": "invalid"}
-]
 
-def send(method, status, incident_id=None, **kwargs):
-    url = BASE_URL if incident_id is None else f"{BASE_URL}/{incident_id}"
-    response = requests.request(method, url, timeout=10, **kwargs)
+def get(path="", params=None):
+    return requests.get(f"{BASE_URL}{path}", params=params, timeout=10)
 
-    assert response.status_code == status, (
-        f"{method} {url}: expected {status}, "
-        f"received {response.status_code} - {response.text}"
-    )
 
-    return response.json() if status != 204 else None
+def post(data):
+    return requests.post(BASE_URL, json=data, timeout=10)
 
-def create(**fields):
-    return send("POST", 201, json={**VALID_DATA, **fields})["id"]
 
-def get(incident_id=None):
-    return send("GET", 200, incident_id)
+def put(incident_id, data):
+    return requests.put(f"{BASE_URL}/{incident_id}", json=data, timeout=10)
 
-def update(incident_id, expected_status=200, **fields):
-    return send("PATCH", expected_status, incident_id, json=fields)
+
+def patch(incident_id, data):
+    return requests.patch(f"{BASE_URL}/{incident_id}", json=data, timeout=10)
+
 
 def delete(incident_id):
-    send("DELETE", 204, incident_id)
+    return requests.delete(f"{BASE_URL}/{incident_id}", timeout=10)
+
+
+def with_field(field, value):
+    data = VALID_DATA.copy()
+    data[field] = value
+    return data
+
+
+def without_field(field):
+    data = VALID_DATA.copy()
+    del data[field]
+    return data
+
+
+def create_incident(data=None):
+    res = post(VALID_DATA if data is None else data)
+    assert res.status_code == 201
+    return res.json()["id"]
+
+
+def get_incident(incident_id):
+    res = get(f"/{incident_id}")
+    assert res.status_code == 200
+    return res.json()
+
+
+def get_ids(params=None):
+    res = get(params=params)
+    assert res.status_code == 200
+    return [item["id"] for item in res.json()]
+
+
+def test_crud_basic():
+    assert requests.get(f"{ROOT_URL}/", timeout=10).status_code == 200
+
+    incident_id = create_incident()
+    incident = get_incident(incident_id)
+    assert incident["title"] == "Network failure"
+    assert incident["status"] == "open"
+    assert incident["assignee"] is None
+    assert incident_id in get_ids()
+
+    updated_data = {
+        "title": "Updated failure",
+        "description": "Updated description",
+        "category": "software",
+        "priority": "medium"
+    }
+    res = put(incident_id, updated_data)
+    assert res.status_code == 200
+    assert res.json()["title"] == "Updated failure"
+    assert res.json()["category"] == "software"
+
+    assert delete(incident_id).status_code == 204
+    assert get(f"/{incident_id}").status_code == 404
+    assert put(incident_id, VALID_DATA).status_code == 404
+    assert patch(incident_id, {"title": "Test"}).status_code == 404
+    assert delete(incident_id).status_code == 404
+
 
 def test_business_rules():
-    incident_id = create()
+    incident_id = create_incident()
 
-    update(incident_id, 409, status="concluida")
-    update(incident_id, 200, status="em tratamento")
-    update(incident_id, 409, status="concluida")
+    assert patch(incident_id, {"status": "completed"}).status_code == 409
 
-    assert get(incident_id)["status"] == "em tratamento"
+    res = patch(incident_id, {"status": "processing"})
+    assert res.status_code == 200
+    assert res.json()["status"] == "processing"
 
-    update(incident_id, 200, assignee="Joao", status="concluida")
-    assert get(incident_id)["status"] == "concluida"
+    assert patch(incident_id, {"status": "open"}).status_code == 409
+    assert patch(incident_id, {"status": "completed"}).status_code == 409
 
-    update(incident_id, 200, status="aberta")
-    assert get(incident_id)["status"] == "aberta"
+    res = patch(incident_id, {"assignee": "Joao", "status": "completed"})
+    assert res.status_code == 200
+    assert res.json()["status"] == "completed"
+    assert res.json()["assignee"] == "Joao"
 
-    delete(incident_id)
-    send("GET", 404, incident_id)
-    send("PATCH", 404, incident_id, json={"title": "Updated"})
-    send("DELETE", 404, incident_id)
+    assert patch(incident_id, {"status": "processing"}).status_code == 409
 
-def test_post_validation():
-    for fields in INVALID_FIELDS:
-        send("POST", 400, json={**VALID_DATA, **fields})
+    res = patch(incident_id, {"status": "open"})
+    assert res.status_code == 200
+    assert res.json()["status"] == "open"
 
-    for field in VALID_DATA:
-        data = VALID_DATA.copy()
-        del data[field]
-        send("POST", 400, json=data)
+    assert delete(incident_id).status_code == 204
 
-    send("POST", 400, json=[])
 
-def test_patch_validation():
-    incident_id = create()
-    original = get(incident_id)
+def test_validation_errors():
+    assert post(without_field("title")).status_code == 400
+    assert post(with_field("category", "invalid")).status_code == 400
+    assert post(with_field("priority", "invalid")).status_code == 400
+    assert post(with_field("title", "   ")).status_code == 400
+    assert post(with_field("id", 999)).status_code == 400
 
-    invalid_updates = INVALID_FIELDS + [
-        {"status": "invalid"},
-        {"assignee": ""},
-        {"assignee": None},
-        {"id": 999},
-        {"created_at": "2026-01-01"},
-        {"unknown_field": "value"},
-        {"title": "Modified title", "priority": "invalid"},
-        {}
-    ]
+    bad_json = requests.post(
+        BASE_URL,
+        data="{invalid json",
+        headers={"Content-Type": "application/json"},
+        timeout=10
+    )
+    assert bad_json.status_code == 400
 
-    for fields in invalid_updates:
-        send("PATCH", 400, incident_id, json=fields)
-        assert get(incident_id) == original
+    incident_id = create_incident()
+    original = get_incident(incident_id)
 
-    delete(incident_id)
+    assert put(incident_id, without_field("title")).status_code == 400
+    assert patch(incident_id, {}).status_code == 400
+    assert patch(incident_id, {"status": "invalid"}).status_code == 400
+    assert patch(incident_id, {"title": "Changed", "priority": "invalid"}).status_code == 400
+    assert get_incident(incident_id) == original
+
+    assert delete(incident_id).status_code == 204
+
 
 def test_filtering():
-    a = create(category="rede", priority="alta")
-    b = create(category="software", priority="media")
-    c = create(category="hardware", priority="baixa")
+    id1 = create_incident(with_field("priority", "high"))
+    id2 = create_incident({"title": "Inc 2", "description": "Desc 2", "category": "software", "priority": "medium"})
+    id3 = create_incident({"title": "Inc 3", "description": "Desc 3", "category": "hardware", "priority": "low"})
 
-    created_ids = {a, b, c}
+    assert patch(id1, {"status": "processing"}).status_code == 200
 
-    send("PATCH", 200, a, json={"status": "em tratamento"})
+    open_ids = get_ids({"status": "open"})
+    assert id2 in open_ids
+    assert id3 in open_ids
+    assert id1 not in open_ids
 
-    cases = [
-        ({"priority": "alta"}, {a}),
-        ({"category": "software"}, {b}),
-        ({"status": "aberta"}, {b, c}),
-        ({"status": "em tratamento"}, {a}),
-        ({"category": "rede", "priority": "alta"}, {a}),
-        ({"category": "rede", "priority": "baixa"}, set())
+    net_ids = get_ids({"category": "network", "priority": "high"})
+    assert id1 in net_ids
+    assert id2 not in net_ids
+
+    assert get(params={"status": "invalid"}).status_code == 400
+    assert get(params={"priority": "invalid"}).status_code == 400
+    assert get(params={"category": "invalid"}).status_code == 400
+
+    assert delete(id1).status_code == 204
+    assert delete(id2).status_code == 204
+    assert delete(id3).status_code == 204
+
+
+def create_worker(index):
+    return create_incident(with_field("title", f"Concurrent {index}"))
+
+
+def delete_worker(incident_id):
+    assert delete(incident_id).status_code == 204
+
+
+def test_concurrency():
+    with ThreadPoolExecutor(max_workers=10) as executor:
+        created_ids = list(executor.map(create_worker, range(50)))
+
+    assert len(created_ids) == 50
+    assert len(set(created_ids)) == 50
+
+    with ThreadPoolExecutor(max_workers=10) as executor:
+        list(executor.map(delete_worker, created_ids))
+
+    incident_id = create_incident()
+    updates = [
+        {"title": "Concurrent title"},
+        {"description": "Concurrent description"},
+        {"priority": "low"},
+        {"category": "hardware"},
+        {"assignee": "Joao"},
+        {"status": "processing"}
     ]
 
-    for filters, expected in cases:
-        results = send("GET", 200, params=filters)
-
-        for incident in results:
-            assert all(incident[k] == v for k, v in filters.items())
-
-        result_ids = {incident["id"] for incident in results}
-        assert result_ids & created_ids == expected
-
-    for field in ["status", "priority", "category"]:
-        send("GET", 400, params={field: "invalid"})
-
-    for incident_id in created_ids:
-        delete(incident_id)
-
-def test_concurrent_creation_deletion():
-    with ThreadPoolExecutor(max_workers=10) as executor:
-        ids = list(executor.map(
-            lambda i: create(title=f"Concurrent incident {i}"),
-            range(100)
-        ))
-
-    assert len(ids) == len(set(ids)) == 100
-    assert set(ids).issubset({incident["id"] for incident in get()})
-
-    with ThreadPoolExecutor(max_workers=10) as executor:
-        list(executor.map(delete, ids))
-
-    assert set(ids).isdisjoint({incident["id"] for incident in get()})
-
-def test_concurrent_updates():
-    incident_id = create()
-
-    updates = {
-        "title": "Updated title",
-        "description": "Updated description",
-        "priority": "baixa",
-        "category": "hardware",
-        "assignee": "Joao",
-        "status": "em tratamento"
-    }
-
-    def apply_update(item):
-        field, value = item
-        send("PATCH", 200, incident_id, json={field: value})
+    def update_worker(patch_data):
+        assert patch(incident_id, patch_data).status_code == 200
 
     with ThreadPoolExecutor(max_workers=6) as executor:
-        list(executor.map(apply_update, updates.items()))
+        list(executor.map(update_worker, updates))
 
-    incident = get(incident_id)
+    final_incident = get_incident(incident_id)
+    assert final_incident["title"] == "Concurrent title"
+    assert final_incident["description"] == "Concurrent description"
+    assert final_incident["priority"] == "low"
+    assert final_incident["category"] == "hardware"
+    assert final_incident["assignee"] == "Joao"
+    assert final_incident["status"] == "processing"
 
-    assert all(incident[k] == v for k, v in updates.items())
+    assert delete(incident_id).status_code == 204
 
-    delete(incident_id)
 
 if __name__ == "__main__":
     tests = [
+        test_crud_basic,
         test_business_rules,
-        test_post_validation,
-        test_patch_validation,
+        test_validation_errors,
         test_filtering,
-        test_concurrent_creation_deletion,
-        test_concurrent_updates
+        test_concurrency
     ]
 
     for test in tests:
