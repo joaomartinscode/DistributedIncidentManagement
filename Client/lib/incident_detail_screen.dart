@@ -8,8 +8,7 @@ class IncidentDetailScreen extends StatefulWidget {
   final IncidentService service;
   final int incidentId;
 
-  const IncidentDetailScreen(this.service, this.incidentId, [Key? key])
-      : super(key: key);
+  const IncidentDetailScreen(this.service, this.incidentId, {super.key});
 
   @override
   State<IncidentDetailScreen> createState() => _IncidentDetailScreenState();
@@ -36,7 +35,8 @@ class _IncidentDetailScreenState extends State<IncidentDetailScreen> {
     final updated = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
-        builder: (context) => IncidentFormScreen(widget.service, incident),
+        builder: (context) =>
+            IncidentFormScreen(widget.service, existing: incident),
       ),
     );
 
@@ -130,21 +130,9 @@ class _IncidentDetailScreenState extends State<IncidentDetailScreen> {
           }
 
           if (snapshot.hasError) {
-            return Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(
-                    getErrorMessage(snapshot.error!),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 16),
-                  ElevatedButton(
-                    onPressed: refreshIncident,
-                    child: const Text('Retry'),
-                  ),
-                ],
-              ),
+            return buildError(
+              getErrorMessage(snapshot.error!),
+              refreshIncident,
             );
           }
 

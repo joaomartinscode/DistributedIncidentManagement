@@ -7,6 +7,11 @@ app = Flask(__name__)
 CATEGORIES = ["hardware", "software", "network", "accesses", "others"]
 PRIORITIES = ["low", "medium", "high"]
 STATUSES = ["open", "processing", "completed"]
+CHOICE_FIELDS = {
+    "status": STATUSES,
+    "priority": PRIORITIES,
+    "category": CATEGORIES
+}
 TRANSITIONS = {
     "open": ["processing"],
     "processing": ["completed"],
@@ -52,23 +57,12 @@ def validate_fields(data, allowed_fields, required_fields=()):
 
             cleaned[field] = value.strip()
 
-    if "category" in data:
-        if data["category"] not in CATEGORIES:
-            return {}, ({"error": "Invalid category"}, 400)
+    for field, options in CHOICE_FIELDS.items():
+        if field in data:
+            if data[field] not in options:
+                return {}, ({"error": f"Invalid {field}"}, 400)
 
-        cleaned["category"] = data["category"]
-
-    if "priority" in data:
-        if data["priority"] not in PRIORITIES:
-            return {}, ({"error": "Invalid priority"}, 400)
-
-        cleaned["priority"] = data["priority"]
-
-    if "status" in data:
-        if data["status"] not in STATUSES:
-            return {}, ({"error": "Invalid status"}, 400)
-
-        cleaned["status"] = data["status"]
+            cleaned[field] = data[field]
 
     return cleaned, None
 
@@ -86,21 +80,17 @@ def apply_incident_update(incident_id, data, require_all=False):
         if incident is None:
             return {"error": "Incident not found"}, 404
 
-        updated = incident.copy()
+        new_status = cleaned.get("status", incident["status"])
+        new_assignee = cleaned.get("assignee", incident["assignee"])
 
-        if "status" in cleaned:
-            new_status = cleaned["status"]
+        if new_status != incident["status"]:
+            if new_status not in TRANSITIONS[incident["status"]]:
+                return {"error": "Invalid status transition"}, 409
 
-            if new_status != incident["status"]:
-                if new_status not in TRANSITIONS[incident["status"]]:
-                    return {"error": "Invalid status transition"}, 409
-
-        updated.update(cleaned)
-
-        if updated["status"] == "completed" and not updated["assignee"]:
+        if new_status == "completed" and not new_assignee:
             return {"error": "Incident requires an assignee"}, 409
 
-        incident.update(updated)
+        incident.update(cleaned)
 
         return incident.copy(), 200
 
@@ -111,30 +101,17 @@ def home():
 
 @app.get("/incidents")
 def list_incidents():
-    status = request.args.get("status")
-    priority = request.args.get("priority")
-    category = request.args.get("category")
-
-    if status is not None and status not in STATUSES:
-        return {"error": "Invalid status"}, 400
-
-    if priority is not None and priority not in PRIORITIES:
-        return {"error": "Invalid priority"}, 400
-
-    if category is not None and category not in CATEGORIES:
-        return {"error": "Invalid category"}, 400
-
     with incidents_lock:
         results = [incident.copy() for incident in incidents]
 
-    if status is not None:
-        results = [i for i in results if i["status"] == status]
+    for field, options in CHOICE_FIELDS.items():
+        value = request.args.get(field)
 
-    if priority is not None:
-        results = [i for i in results if i["priority"] == priority]
+        if value is not None:
+            if value not in options:
+                return {"error": f"Invalid {field}"}, 400
 
-    if category is not None:
-        results = [i for i in results if i["category"] == category]
+            results = [i for i in results if i[field] == value]
 
     return results, 200
 

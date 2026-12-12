@@ -152,21 +152,9 @@ class _IncidentScreenState extends State<IncidentScreen> {
           }
 
           if (snapshot.hasError) {
-            return Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(
-                    getErrorMessage(snapshot.error!),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 16),
-                  ElevatedButton(
-                    onPressed: refreshIncidents,
-                    child: const Text('Retry'),
-                  ),
-                ],
-              ),
+            return buildError(
+              getErrorMessage(snapshot.error!),
+              refreshIncidents,
             );
           }
 

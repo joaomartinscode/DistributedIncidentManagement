@@ -7,8 +7,7 @@ class IncidentFormScreen extends StatefulWidget {
   final IncidentService service;
   final Incident? existing;
 
-  const IncidentFormScreen(this.service, [this.existing, Key? key])
-      : super(key: key);
+  const IncidentFormScreen(this.service, {this.existing, super.key});
 
   @override
   State<IncidentFormScreen> createState() => _IncidentFormScreenState();

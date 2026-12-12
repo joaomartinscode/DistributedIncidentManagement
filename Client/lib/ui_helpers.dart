@@ -5,6 +5,25 @@ void showMessage(BuildContext context, String message) {
       .showSnackBar(SnackBar(content: Text(message)));
 }
 
+Widget buildError(String message, void Function() onRetry) {
+  return Center(
+    child: Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Text(
+          message,
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: 16),
+        ElevatedButton(
+          onPressed: onRetry,
+          child: const Text('Retry'),
+        ),
+      ],
+    ),
+  );
+}
+
 Widget buildDropdown(
   String? value,
   List<String> options,
